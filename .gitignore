@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+
+# Tooling
+.uv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Local artifacts
+.env
+*.db
+data/
+out/

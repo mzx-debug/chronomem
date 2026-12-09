@@ -21,6 +21,13 @@ from .models import (
 from .pg_store import PgStore
 from .retrieval import as_of, current
 from .store import InMemoryStore, InvariantViolation
+from .temporal import (
+    LLMResolver,
+    ReferenceResolver,
+    RuleBasedResolver,
+    TemporalReference,
+    resolve_reference,
+)
 from .writer import MemoryWriter, WriteResult
 
 __all__ = [
@@ -37,6 +44,11 @@ __all__ = [
     "Turn",
     "TokenCounter",
     "ApproxCounter",
+    "TemporalReference",
+    "ReferenceResolver",
+    "RuleBasedResolver",
+    "LLMResolver",
+    "resolve_reference",
     "InMemoryStore",
     "InvariantViolation",
     "MemoryWriter",

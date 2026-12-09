@@ -20,7 +20,7 @@ import os
 import sys
 from datetime import datetime, timezone
 
-from chronomem import InMemoryStore, LLMJudge, MemoryWriter, Turn, assemble
+from chronomem import InMemoryStore, LLMJudge, MemoryWriter, assemble, resolve_reference
 from chronomem.extract import LLMExtractor, Message
 from chronomem.llm import LLMError, OpenAICompatibleChat
 from chronomem.models import Memory
@@ -48,17 +48,15 @@ TURNS = [
 ]
 
 QUESTIONS = [
-    # Each question names the instant it is about; that instant — not the moment
-    # the transcript ended — is what the context is assembled for.
-    ("Where do I live now?", datetime(2024, 3, 1, tzinfo=timezone.utc),
-     datetime(2024, 3, 1, tzinfo=timezone.utc), "Berlin"),
-    ("Where did I live in August 2023?", datetime(2024, 3, 1, tzinfo=timezone.utc),
-     datetime(2023, 8, 1, tzinfo=timezone.utc), "Beijing"),
-    ("Where will I live in July 2024?", datetime(2024, 3, 1, tzinfo=timezone.utc),
-     datetime(2024, 7, 1, tzinfo=timezone.utc), "Shanghai"),
-    ("Which city was I in during December 2021?", datetime(2024, 3, 1, tzinfo=timezone.utc),
-     datetime(2021, 12, 1, tzinfo=timezone.utc), "I don't know"),
+    # The instant each question is about now comes from the question itself — no
+    # hardcoded dates. The rules resolve all four without a model call.
+    ("Where do I live now?", "Berlin"),
+    ("Where did I live in August 2023?", "Beijing"),
+    ("Where will I live in July 2024?", "Shanghai"),
+    ("Which city was I in during December 2021?", "I don't know"),
 ]
+
+REFERENCE_NOW = datetime(2024, 3, 1, tzinfo=timezone.utc)
 
 
 def build(chat) -> tuple[InMemoryStore, object]:
@@ -123,8 +121,9 @@ def main() -> int:
     score = {"assembled": 0, "naive": 0}
     rows: list[tuple[str, str, str, str, bool, bool]] = []
 
-    for question, reference, at, expected in QUESTIONS:
-        assembled = assemble(question, memories, at=at, budget=120)
+    for question, expected in QUESTIONS:
+        reference = resolve_reference(question, now=REFERENCE_NOW, anchors=memories)
+        assembled = assemble(question, memories, at=reference.at, budget=120)
         naive = naive_context(memories)
 
         try:
@@ -138,7 +137,7 @@ def main() -> int:
         ok_n = correct(answer_n, expected)
         score["assembled"] += ok_a
         score["naive"] += ok_n
-        rows.append((question, expected, answer_a, answer_n, ok_a, ok_n))
+        rows.append((question, f"{expected} @{reference.at.date()}", answer_a, answer_n, ok_a, ok_n))
 
     print(f"{'question':<38} {'expected':<10} {'assembled':<28} {'naive'}")
     print("-" * 100)
@@ -154,7 +153,9 @@ def main() -> int:
         f"\nassembled {score['assembled']}/{total}   naive {score['naive']}/{total}"
     )
     print(f"\ncontext handed to the reader (first question):\n")
-    print(assemble(QUESTIONS[0][0], memories, at=QUESTIONS[0][2], budget=120).text)
+    first = QUESTIONS[0][0]
+    reference = resolve_reference(first, now=REFERENCE_NOW, anchors=memories)
+    print(assemble(first, memories, at=reference.at, budget=120).text)
     return 0
 
 

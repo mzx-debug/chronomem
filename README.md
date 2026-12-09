@@ -104,6 +104,33 @@ and annotates the verdict with the reason. Writes keep flowing.
 over `/chat/completions`, so OpenAI, DeepSeek, Qwen, Moonshot, vLLM, LM Studio and Ollama all work
 with only a base URL change.
 
+## Resolving *when* the question is about
+
+A temporal store answers "where did I live in August 2023" only if something turns those words into
+an instant (`temporal.py`). Same division as elsewhere: the model may interpret language, the code
+owns arithmetic.
+
+```python
+ref = resolve_reference("Where did I live before I moved to Shanghai?", now=today, anchors=memories)
+assemble(question, memories, at=ref.at, budget=400)
+```
+
+`RuleBasedResolver` handles the phrasings that transcripts actually contain — absolute dates
+(`2023-08-15`, `in August 2023`, `in 2023`, `我2023年8月`), relative ones (`now`, `last year`,
+`two years ago`, `去年`, `前年`, `上个月`), and event anchors (`before I moved to Shanghai`, resolved
+against stored intervals). It reports a **confidence**, and low confidence is meaningful: it means
+"no time reference found, assuming now" rather than a guess dressed up as an answer.
+
+`LLMResolver` wraps it for the vague cases ("which place was that?"). It skips the model entirely
+when the rules already resolved an explicit date — paying a model to parse a regex is both wasteful
+and less reliable — and validates anything the model returns: a date before 1900 or more than 50
+years ahead is discarded and the rule answer is used. Retries once, then falls back, exactly like
+the judge.
+
+The gap this leaves is deliberate and documented: `before I moved` matches on the stored value, so
+it works when the phrasing names a city the store knows. Pronoun-heavy references ("the place
+before that") are exactly what the model path is for, and exactly where it is least reliable.
+
 ## Context assembly
 
 Storing an interval is half the job; the other half is handing the reader something it can act on
@@ -143,16 +170,17 @@ value and entities); it is the seam where hybrid retrieval will plug in.
 Implemented and tested: temporal model, slot normalisation with predicate folding, LLM extractor,
 LLM judge with retry and rule-based fallback, four-branch conflict resolution (including backfill
 clamping), stated and inferred interval ends, invariant enforcement in **both** an in-memory store
-and a Postgres store, temporal retrieval on both backends, context assembly under a token budget,
-forgetting policy.
+and a Postgres store, temporal retrieval on both backends, temporal reference resolution (rules plus
+validated model fallback), context assembly under a token budget, forgetting policy.
 
-96 tests. The store contract suite is parametrised across backends, so identical assertions run
+120 tests. The store contract suite is parametrised across backends, so identical assertions run
 against both implementations:
 
 ```
 tests/test_writer.py[memory] ........      conflict resolution, invariants, backfill clamping
 tests/test_writer.py[postgres] ........    the same, against real SQL constraints
 tests/test_valid_to.py ...............    stated ends, clamping, gaps, inverted-interval guards
+tests/test_temporal.py ...............    date parsing, relative phrases, anchor events, guards
 tests/test_context.py ................    budget discipline, no stale facts, newest turns kept
 tests/test_pg_retrieval.py ............    views and functions only reachable through SQL
 tests/test_judge.py ...................    prompt shape, retry, hallucinated-id safety, fallback
@@ -177,6 +205,7 @@ Not yet built — this is the roadmap, not the claim:
 - [x] `valid_to` on candidate facts, so "I left Beijing in December" can be expressed
 - [ ] Hybrid retrieval (vector + BM25 + slot/entity prior) on top of `current()` / `as_of()`
 - [x] Context assembler: pack prompt + recent turns + retrieved memories under a token budget
+- [x] Temporal reference resolution: question -> instant, rules + validated model fallback
 - [ ] MCP server so the layer can be attached to Cursor / Claude Code
 - [ ] Evaluation on LoCoMo and LongMemEval, with ablation over each of the four resolution branches
 
@@ -271,15 +300,15 @@ as of 2023-08-01 -> Beijing        current (2024-03-01) -> Berlin
 ```
 
 Then the reader, end to end (`scripts/ask.py`). Same store, four questions about four different
-instants, answered by DeepSeek from the assembled context versus from a naive dump of every stored
-value:
+instants — each instant resolved from the wording of the question, not from a hardcoded date —
+answered by DeepSeek from the assembled context versus from a naive dump of every stored value:
 
 ```
-question                                  expected     assembled   naive
-Where do I live now?                      Berlin       OK          XX
-Where did I live in August 2023?          Beijing      OK          XX
-Where will I live in July 2024?           Shanghai     OK          XX
-Which city was I in during December 2021? I don't know OK          OK
+question                                   resolved      expected     assembled  naive
+Where do I live now?                       2024-03-01    Berlin       OK         XX
+Where did I live in August 2023?           2023-08-15    Beijing      OK         XX
+Where will I live in July 2024?            2024-07-15    Shanghai     OK         XX
+Which city was I in during December 2021?  2021-12-15    I don't know OK         OK
 
 assembled 4/4   naive 1/4
 ```
@@ -347,6 +376,7 @@ src/chronomem/conflict.py       relation -> mutation plan, four resolution branc
 src/chronomem/store.py          store contract, in-memory impl, invariants, decay policy
 src/chronomem/pg_store.py       Postgres impl on the same contract
 src/chronomem/retrieval.py      current / as_of / timeline
+src/chronomem/temporal.py       question -> instant: rules, model fallback, guards
 src/chronomem/context.py        prompt assembly: budget, precision, reference time
 src/chronomem/extract.py        turn -> CandidateFacts, validated and capped
 src/chronomem/judge.py          relation classification, LLM + rule-based + fallback

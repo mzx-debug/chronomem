@@ -76,18 +76,47 @@ find it:
 3. A superseded row is immutable; only `ACTIVE` rows can be closed or confirmed.
 4. Plans are applied atomically — a rejected plan leaves no partial state.
 
+## Model layer
+
+Two model-backed components, both on swap-able protocols and both testable offline.
+
+**Extractor** (`extract.py`) turns one conversation turn into `CandidateFact`s. It is deliberately
+conservative: it proposes, it never writes. If the model will not produce valid JSON after one retry,
+the extractor returns an empty list — losing one turn's memories is acceptable, writing half-parsed
+garbage is not.
+
+**Judge** (`judge.py`) classifies a candidate against the assertions already in its slot: `duplicate`,
+`refines`, `contradicts`, or `unrelated`.
+
+The prompt tells the model two things it must *not* do: decide which assertion wins, and reason about
+which timestamp is larger. It reports a relation and a target id; `plan_resolution` performs the
+ordering. A model that misunderstands time therefore produces a worse answer, never a corrupted
+store. Every returned target id is checked against the candidate set — a hallucinated id degrades to
+`unrelated` instead of silently overwriting a real memory.
+
+Failure policy is degrade, not raise: after a failed retry the judge falls back to `RuleBasedJudge`
+and annotates the verdict with the reason. Writes keep flowing.
+
+`LLMJudge`/`LLMExtractor` take any `ChatModel`; `OpenAICompatibleChat` is a dependency-free adapter
+over `/chat/completions`, so OpenAI, DeepSeek, Qwen, Moonshot, vLLM, LM Studio and Ollama all work
+with only a base URL change.
+
 ## Status
 
-Implemented and tested: temporal model, slot normalisation with predicate folding, rule-based judge,
-four-branch conflict resolution (including backfill clamping), invariant enforcement in **both** an
-in-memory store and a Postgres store, temporal retrieval on both backends, forgetting policy.
+Implemented and tested: temporal model, slot normalisation with predicate folding, LLM extractor,
+LLM judge with retry and rule-based fallback, four-branch conflict resolution (including backfill
+clamping), invariant enforcement in **both** an in-memory store and a Postgres store, temporal
+retrieval on both backends, forgetting policy.
 
-The same contract suite runs against both stores — 19 tests, parametrised across backends:
+46 tests. The store contract suite is parametrised across backends, so identical assertions run
+against both implementations:
 
 ```
-tests/test_writer.py[memory] ........
-tests/test_writer.py[postgres] ........
-tests/test_pg_retrieval.py ...........  (SQL path only)
+tests/test_writer.py[memory] ........      conflict resolution, invariants, backfill clamping
+tests/test_writer.py[postgres] ........    the same, against real SQL constraints
+tests/test_pg_retrieval.py ............    views and functions only reachable through SQL
+tests/test_judge.py ...................    prompt shape, retry, hallucinated-id safety, fallback
+tests/test_extract.py .................    schema validation, date handling, failure policy
 ```
 
 Both implementations raise the *same* exception types for the same violations. Postgres driver
@@ -101,7 +130,8 @@ HNSW path for a server that has pgvector installed.
 Not yet built — this is the roadmap, not the claim:
 
 - [x] Postgres store on the same contract (`schema.sql`: GIST exclusion constraint, GIN tsvector)
-- [ ] LLM judge with a slot-scoped prompt and structured-output verdicts
+- [x] LLM judge with a slot-scoped prompt and structured-output verdicts
+- [x] LLM extractor with retry and non-fatal degradation
 - [ ] Hybrid retrieval (vector + BM25 + slot/entity prior) on top of `current()` / `as_of()`
 - [ ] Context assembler: pack prompt + recent turns + retrieved memories under a token budget
 - [ ] MCP server so the layer can be attached to Cursor / Claude Code
@@ -118,6 +148,36 @@ The benchmark table is the point of the project, so it starts empty and gets fil
 | + conflict detection | — | — | — | — | — | — |
 | + context assembler | — | — | — | — | — | — |
 
+## What it looks like
+
+`scripts/demo.py` runs the whole pipeline offline (scripted model, no API key). Four user turns,
+three relocations, one restatement:
+
+```
+2023-01-01  [t1]  I live in Guangzhou.
+    -> write user::residence: 'Guangzhou' (insert=1, supersede=0)
+2023-06-01  [t2]  I just moved to Beijing.
+    -> write user::residence: 'Beijing'   (insert=1, supersede=1)
+2024-01-01  [t3]  I'm in Shanghai now.
+    -> write user::residence: 'Shanghai'  (insert=1, supersede=1)
+
+timeline for user::residence
+  2023-01-01 .. 2023-06-01  Guangzhou  confidence=0.80  (closed)
+  2023-06-01 .. 2024-01-01  Beijing    confidence=0.85  (closed)
+  2024-01-01 .. open        Shanghai   confidence=0.90
+
+current state
+  user::residence = 'Shanghai'
+
+as of 2023-08-01
+  user::residence = 'Beijing'
+
+re-stating the same fact (idempotence)
+    -> 0 insert(s), 0 supersede(s)
+```
+
+Four memories, zero rows deleted, and the 2023 answer is still recoverable.
+
 ## Layout
 
 ```
@@ -127,9 +187,14 @@ src/chronomem/conflict.py       relation -> mutation plan, four resolution branc
 src/chronomem/store.py          store contract, in-memory impl, invariants, decay policy
 src/chronomem/pg_store.py       Postgres impl on the same contract
 src/chronomem/retrieval.py      current / as_of / timeline
-src/chronomem/writer.py         orchestration, rule-based judge
+src/chronomem/extract.py        turn -> CandidateFacts, validated and capped
+src/chronomem/judge.py          relation classification, LLM + rule-based + fallback
+src/chronomem/llm.py            dependency-free OpenAI-compatible chat adapter
+src/chronomem/writer.py         orchestration: lookup -> judge -> plan -> apply
 src/chronomem/schema.sql        Postgres schema: GIST exclusion, GIN tsvector, cosine fn
 src/chronomem/schema_pgvector.sql  optional pgvector / HNSW upgrade
+scripts/demo.py                 offline pipeline walkthrough, no API key needed
+scripts/live.py                 same pipeline against a real model
 ```
 
 ## Run

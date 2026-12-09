@@ -1,5 +1,8 @@
 """chronomem: cross-session memory with explicit temporal validity."""
 
+from .conflict import Relation, RelationVerdict
+from .judge import Judge, LLMJudge, RuleBasedJudge
+from .llm import ChatModel, LLMError, OpenAICompatibleChat
 from .models import (
     CandidateFact,
     Memory,
@@ -8,9 +11,10 @@ from .models import (
     SourceRef,
     utcnow,
 )
+from .pg_store import PgStore
 from .retrieval import as_of, current
 from .store import InMemoryStore, InvariantViolation
-from .writer import MemoryWriter, RuleBasedJudge, WriteResult
+from .writer import MemoryWriter, WriteResult
 
 __all__ = [
     "CandidateFact",
@@ -24,6 +28,14 @@ __all__ = [
     "InMemoryStore",
     "InvariantViolation",
     "MemoryWriter",
-    "RuleBasedJudge",
     "WriteResult",
+    "Judge",
+    "LLMJudge",
+    "RuleBasedJudge",
+    "Relation",
+    "RelationVerdict",
+    "PgStore",
+    "ChatModel",
+    "LLMError",
+    "OpenAICompatibleChat",
 ]

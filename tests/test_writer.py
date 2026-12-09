@@ -1,4 +1,8 @@
-"""Tests for the write path: slot normalisation, conflict resolution, invariants."""
+"""Contract tests for the write path, run against BOTH stores.
+
+Every assertion here holds for the in-memory backend and the Postgres backend
+alike; a divergence is a test failure, not a surprise in production.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +12,6 @@ import pytest
 
 from chronomem import (
     CandidateFact,
-    InMemoryStore,
     InvariantViolation,
     Memory,
     MemoryStatus,
@@ -37,11 +40,6 @@ def fact(value: str, at: datetime, *, predicate: str = "lives in", subject: str 
     )
 
 
-@pytest.fixture()
-def writer() -> MemoryWriter:
-    return MemoryWriter(InMemoryStore(), RuleBasedJudge())
-
-
 def test_slot_normalisation_folds_synonyms():
     assert slot_key("User", "lives_in") == slot_key("the user", "residence")
     assert slot_key("User", "employer") != slot_key("User", "residence")
@@ -60,6 +58,7 @@ def test_repeated_assertion_confirms_instead_of_duplicating(writer: MemoryWriter
 
     writer.write(fact("Beijing", T + timedelta(days=3)))
     assert len(writer.store.all()) == 1, "a restatement must not create a second row"
+
     memory = writer.store.get(first_id)
     assert memory is not None
     assert memory.confidence > 0.7
@@ -68,16 +67,20 @@ def test_repeated_assertion_confirms_instead_of_duplicating(writer: MemoryWriter
 
 def test_newer_assertion_supersedes_and_closes_the_old_window(writer: MemoryWriter):
     writer.write(fact("Beijing", T))
-    beijing = writer.store.all()[0]
+    beijing_id = writer.store.all()[0].id
 
     t_move = T + timedelta(days=100)
     result = writer.write(fact("Shanghai", t_move))
 
     assert result.superseded == 1 and result.inserted == 1
-    shanghai = next(m for m in writer.store.all() if m.value == "Shanghai")
+
+    beijing = writer.store.get(beijing_id)
+    assert beijing is not None
     assert beijing.valid_to == t_move
     assert beijing.status is MemoryStatus.SUPERSEDED
-    assert shanghai.supersedes == beijing.id
+
+    shanghai = next(m for m in writer.store.all() if m.value == "Shanghai")
+    assert shanghai.supersedes == beijing_id
 
     [live] = current(writer.store.all())
     assert live.value == "Shanghai"
@@ -106,16 +109,16 @@ def test_time_travel_returns_the_then_true_fact(writer: MemoryWriter):
     everything = writer.store.all()
     [in_march] = as_of(everything, T + timedelta(days=45))
     assert in_march.value == "Beijing"
+
     [now] = current(everything, at=T + timedelta(days=200))
     assert now.value == "Shanghai"
 
 
 def test_overlapping_active_windows_are_rejected(writer: MemoryWriter):
     writer.write(fact("Beijing", T))
-    a_open = writer.store.all()[0]
 
     overlapping = Memory(
-        slot=a_open.slot,
+        slot="user::residence",
         subject="user",
         predicate="lives in",
         value="Shanghai",
@@ -143,18 +146,28 @@ def test_rejected_plan_leaves_no_partial_state(writer: MemoryWriter):
     )
     with pytest.raises(InvariantViolation):
         writer.store.apply(ResolutionPlan(actions=[InsertMemory(memory=bad)]))
-    assert {m.id for m in writer.store.all()} == before
+
+    assert {m.id for m in writer.store.all()} == before, "a failed plan must not mutate state"
 
 
-def test_forgetting_only_touches_low_confidence_idle_open_memories(writer: MemoryWriter):
-    writer.write(fact("Vim", T, predicate="prefers editor", subject="user"))
-    [memory] = writer.store.all()
-    memory.confidence = 0.2
-    memory.last_confirmed_at = utcnow() - timedelta(days=400)
+def test_forgetting_only_touches_low_confidence_idle_open_memories():
+    stale = Memory(
+        slot="user::preference",
+        subject="user",
+        predicate="prefers",
+        value="Vim",
+        confidence=0.2,
+        valid_from=T,
+        last_confirmed_at=utcnow() - timedelta(days=400),
+        source=SourceRef(session_id="s1", turn_id="t1"),
+    )
+    assert archive_stale([stale], max_idle_days=180, min_confidence=0.4) == [stale.id]
 
-    doomed = archive_stale(writer.store.all(), max_idle_days=180, min_confidence=0.4)
-    assert doomed == [memory.id]
-
-    confident = memory.model_copy(deep=True)
+    confident = stale.model_copy(deep=True)
     confident.confidence = 0.9
     assert archive_stale([confident], max_idle_days=180) == []
+
+    closed = stale.model_copy(deep=True)
+    closed.valid_to = T + timedelta(days=1)
+    closed.status = MemoryStatus.SUPERSEDED
+    assert archive_stale([closed], max_idle_days=180) == [], "history must never be archived"

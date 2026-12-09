@@ -79,16 +79,28 @@ find it:
 ## Status
 
 Implemented and tested: temporal model, slot normalisation with predicate folding, rule-based judge,
-four-branch conflict resolution (including backfill clamping), in-memory store with invariant
-enforcement, temporal retrieval, forgetting policy.
+four-branch conflict resolution (including backfill clamping), invariant enforcement in **both** an
+in-memory store and a Postgres store, temporal retrieval on both backends, forgetting policy.
+
+The same contract suite runs against both stores — 19 tests, parametrised across backends:
 
 ```
-tests/test_writer.py .......... 9 passed
+tests/test_writer.py[memory] ........
+tests/test_writer.py[postgres] ........
+tests/test_pg_retrieval.py ...........  (SQL path only)
 ```
+
+Both implementations raise the *same* exception types for the same violations. Postgres driver
+errors (`ExclusionViolation`, `CheckViolation`) are translated into `InvariantViolation`, so no
+caller has to branch on which backend it is talking to.
+
+Postgres is not required to use the project. `schema.sql` needs only `btree_gist`, and stores
+embeddings as `real[]` with a `cosine_distance()` function; `schema_pgvector.sql` is the optional
+HNSW path for a server that has pgvector installed.
 
 Not yet built — this is the roadmap, not the claim:
 
-- [ ] Postgres store on the same contract (`schema.sql` with `pgvector`, GIN tsvector, GIST exclusion)
+- [x] Postgres store on the same contract (`schema.sql`: GIST exclusion constraint, GIN tsvector)
 - [ ] LLM judge with a slot-scoped prompt and structured-output verdicts
 - [ ] Hybrid retrieval (vector + BM25 + slot/entity prior) on top of `current()` / `as_of()`
 - [ ] Context assembler: pack prompt + recent turns + retrieved memories under a token budget
@@ -109,17 +121,36 @@ The benchmark table is the point of the project, so it starts empty and gets fil
 ## Layout
 
 ```
-src/chronomem/models.py      Memory / CandidateFact, interval membership
-src/chronomem/slots.py       slot addressing, predicate synonym folding
-src/chronomem/conflict.py    relation -> mutation plan, four resolution branches
-src/chronomem/store.py       store contract, in-memory impl, invariants, decay policy
-src/chronomem/retrieval.py   current / as_of / timeline
-src/chronomem/writer.py      orchestration, rule-based judge
-src/chronomem/schema.sql     Postgres schema mirroring the invariants
+src/chronomem/models.py         Memory / CandidateFact, interval membership
+src/chronomem/slots.py          slot addressing, predicate synonym folding
+src/chronomem/conflict.py       relation -> mutation plan, four resolution branches
+src/chronomem/store.py          store contract, in-memory impl, invariants, decay policy
+src/chronomem/pg_store.py       Postgres impl on the same contract
+src/chronomem/retrieval.py      current / as_of / timeline
+src/chronomem/writer.py         orchestration, rule-based judge
+src/chronomem/schema.sql        Postgres schema: GIST exclusion, GIN tsvector, cosine fn
+src/chronomem/schema_pgvector.sql  optional pgvector / HNSW upgrade
 ```
 
 ## Run
 
 ```bash
-uv run --with pytest --with pydantic pytest
+uv venv --python 3.13 .venv
+uv pip install --python .venv -e '.[dev,postgres]'
+
+# In-memory only
+.venv/Scripts/python -m pytest
+
+# Both backends: point at a database with schema.sql already applied
+$env:CHRONOMEM_TEST_DSN = 'postgresql://user:pass@localhost:5432/chronomem_test'
+.venv/Scripts/python -m pytest
 ```
+
+Applying the schema:
+
+```bash
+psql -d chronomem_test -v ON_ERROR_STOP=1 -f src/chronomem/schema.sql
+```
+
+Contract tests run against Postgres only when `CHRONOMEM_TEST_DSN` is set, so the suite still works
+offline. Each test truncates the table first, so always point it at a throwaway database.

@@ -1,6 +1,13 @@
 """chronomem: cross-session memory with explicit temporal validity."""
 
 from .conflict import Relation, RelationVerdict
+from .context import (
+    ApproxCounter,
+    AssembledContext,
+    TokenCounter,
+    Turn,
+    assemble,
+)
 from .judge import Judge, LLMJudge, RuleBasedJudge
 from .llm import ChatModel, LLMError, OpenAICompatibleChat
 from .models import (
@@ -25,6 +32,11 @@ __all__ = [
     "utcnow",
     "as_of",
     "current",
+    "assemble",
+    "AssembledContext",
+    "Turn",
+    "TokenCounter",
+    "ApproxCounter",
     "InMemoryStore",
     "InvariantViolation",
     "MemoryWriter",

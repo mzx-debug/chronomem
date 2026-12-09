@@ -21,7 +21,7 @@ class LLMError(Exception):
 
 
 class ChatModel(Protocol):
-    def complete(self, *, system: str, user: str) -> str:
+    def complete(self, *, system: str, user: str, json_mode: bool | None = None) -> str:
         ...
 
 
@@ -45,7 +45,14 @@ class OpenAICompatibleChat:
         # Token accounting, so cost per memory write is measurable rather than guessed.
         self.last_usage: dict[str, int] | None = None
 
-    def complete(self, *, system: str, user: str) -> str:
+    def complete(self, *, system: str, user: str, json_mode: bool | None = None) -> str:
+        """One completion. ``json_mode`` overrides the instance default per call.
+
+        The default is JSON because both built-in callers (extractor, judge) are
+        JSON producers. Anything that reads text back — answering a question, for
+        instance — must opt out: providers like DeepSeek reject a JSON-mode
+        request whose prompt never mentions JSON.
+        """
         if not self.api_key:
             raise LLMError(
                 "no API key: set CHRONOMEM_API_KEY or OPENAI_API_KEY, or pass api_key="
@@ -59,7 +66,7 @@ class OpenAICompatibleChat:
             ],
             "temperature": self.temperature,
         }
-        if self.json_mode:
+        if self.json_mode if json_mode is None else json_mode:
             payload["response_format"] = {"type": "json_object"}
 
         request = urllib.request.Request(

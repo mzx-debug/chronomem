@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from chronomem import InMemoryStore, LLMJudge, MemoryWriter
+from chronomem import InMemoryStore, LLMJudge, MemoryWriter, assemble
 from chronomem.extract import LLMExtractor, Message
 from chronomem.retrieval import current, timeline
 
@@ -130,6 +130,19 @@ def run() -> None:
     for fact in again or []:
         result = writer.write(fact)
         print(f"    -> {result.inserted} insert(s), {result.superseded} supersede(s)")
+
+    print("\n" + "=" * 72)
+    print("context assembly for the question 'Where do I live?'\n")
+    assembled = assemble(
+        "Where do I live?",
+        store.all(),
+        at=datetime(2024, 3, 1, tzinfo=timezone.utc),
+        include_history=True,
+        budget=120,
+    )
+    print(assembled.text)
+    print(f"\n  {assembled.tokens} tokens, {len(assembled.included)} facts, "
+          f"{len(assembled.dropped)} dropped to fit the budget")
 
     print("\n" + "=" * 72)
     print(f"{len(store.all())} memories stored; zero rows deleted.")

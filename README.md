@@ -104,20 +104,56 @@ and annotates the verdict with the reason. Writes keep flowing.
 over `/chat/completions`, so OpenAI, DeepSeek, Qwen, Moonshot, vLLM, LM Studio and Ollama all work
 with only a base URL change.
 
+## Context assembly
+
+Storing an interval is half the job; the other half is handing the reader something it can act on
+(`context.py`).
+
+```python
+ctx = assemble("Where do I live now?", store.all(), at=when, budget=120)
+print(ctx.text)
+```
+
+```
+Reference time: 2024-03-01
+Question: Where do I live now?
+What is true at 2024-03-01:
+- residence: Berlin (2024-02-01 to 2024-06-01)
+```
+
+Four decisions, each of which was a bug before it was a decision:
+
+1. **The reference instant is part of the text.** Without it a reader cannot tell whether a
+   half-open interval covers "now", and every temporal question silently collapses to "I don't
+   know". This is not obvious until you watch a model fail exactly that way.
+2. **Only facts that hold at that instant are included.** History is opt-in (`include_history`),
+   capped at one predecessor per slot, and rendered under "Earlier, no longer true" with its closed
+   interval, so a reader can never mistake it for current.
+3. **The budget is enforced deterministically.** Fixed ordering — query-matched facts first, then
+   by confidence, then by slot — so the same inputs always give the same prompt. Items that do not
+   fit are *dropped and reported*, never cut mid-fact.
+4. **Token counts are pluggable.** The default is dependency-free: CJK characters count as one
+   token, other tokens as one word. Inject a real tokenizer when exact budgets matter.
+
+Ordering by query relevance is a cheap stand-in for proper retrieval (token overlap over slot,
+value and entities); it is the seam where hybrid retrieval will plug in.
+
 ## Status
 
 Implemented and tested: temporal model, slot normalisation with predicate folding, LLM extractor,
 LLM judge with retry and rule-based fallback, four-branch conflict resolution (including backfill
 clamping), stated and inferred interval ends, invariant enforcement in **both** an in-memory store
-and a Postgres store, temporal retrieval on both backends, forgetting policy.
+and a Postgres store, temporal retrieval on both backends, context assembly under a token budget,
+forgetting policy.
 
-82 tests. The store contract suite is parametrised across backends, so identical assertions run
+96 tests. The store contract suite is parametrised across backends, so identical assertions run
 against both implementations:
 
 ```
 tests/test_writer.py[memory] ........      conflict resolution, invariants, backfill clamping
 tests/test_writer.py[postgres] ........    the same, against real SQL constraints
 tests/test_valid_to.py ...............    stated ends, clamping, gaps, inverted-interval guards
+tests/test_context.py ................    budget discipline, no stale facts, newest turns kept
 tests/test_pg_retrieval.py ............    views and functions only reachable through SQL
 tests/test_judge.py ...................    prompt shape, retry, hallucinated-id safety, fallback
 tests/test_extract.py .................    schema validation, date handling, failure policy
@@ -140,7 +176,7 @@ Not yet built — this is the roadmap, not the claim:
 - [x] Deterministic knowledge-update benchmark with ablation over baselines
 - [x] `valid_to` on candidate facts, so "I left Beijing in December" can be expressed
 - [ ] Hybrid retrieval (vector + BM25 + slot/entity prior) on top of `current()` / `as_of()`
-- [ ] Context assembler: pack prompt + recent turns + retrieved memories under a token budget
+- [x] Context assembler: pack prompt + recent turns + retrieved memories under a token budget
 - [ ] MCP server so the layer can be attached to Cursor / Claude Code
 - [ ] Evaluation on LoCoMo and LongMemEval, with ablation over each of the four resolution branches
 
@@ -234,6 +270,25 @@ as of 2023-08-01 -> Beijing        current (2024-03-01) -> Berlin
 11 model calls, 0 judge fallbacks, 5867 tokens in / 768 out, 6 memories, 0 deletions
 ```
 
+Then the reader, end to end (`scripts/ask.py`). Same store, four questions about four different
+instants, answered by DeepSeek from the assembled context versus from a naive dump of every stored
+value:
+
+```
+question                                  expected     assembled   naive
+Where do I live now?                      Berlin       OK          XX
+Where did I live in August 2023?          Beijing      OK          XX
+Where will I live in July 2024?           Shanghai     OK          XX
+Which city was I in during December 2021? I don't know OK          OK
+
+assembled 4/4   naive 1/4
+```
+
+The naive dump is every value ever stored with no dates, which is what an append-only memory layer
+hands a model. It abstains on all three answerable questions: with five contradictory residence
+values and no intervals, there is nothing to reason from. The assembled context answers all three
+and still abstains on the one that is genuinely unanswerable.
+
 One sentence produced two bounded facts here — the stint and the return — and the model inferred
 both dates from "until June, then back to Shanghai". Nothing in the pipeline special-cases that
 phrasing; the extractor emitted `valid_to` and `valid_from`, the judge saw two contradicting
@@ -292,6 +347,7 @@ src/chronomem/conflict.py       relation -> mutation plan, four resolution branc
 src/chronomem/store.py          store contract, in-memory impl, invariants, decay policy
 src/chronomem/pg_store.py       Postgres impl on the same contract
 src/chronomem/retrieval.py      current / as_of / timeline
+src/chronomem/context.py        prompt assembly: budget, precision, reference time
 src/chronomem/extract.py        turn -> CandidateFacts, validated and capped
 src/chronomem/judge.py          relation classification, LLM + rule-based + fallback
 src/chronomem/llm.py            dependency-free OpenAI-compatible chat adapter
@@ -300,6 +356,7 @@ src/chronomem/schema.sql        Postgres schema: GIST exclusion, GIN tsvector, c
 src/chronomem/schema_pgvector.sql  optional pgvector / HNSW upgrade
 scripts/demo.py                 offline pipeline walkthrough, no API key needed
 scripts/live.py                 same pipeline against a real model
+scripts/ask.py                  end to end: assemble context, ask, score answers
 scripts/bench.py                knowledge-update benchmark, deterministic
 ```
 

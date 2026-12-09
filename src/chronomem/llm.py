@@ -42,6 +42,8 @@ class OpenAICompatibleChat:
         self.temperature = temperature
         self.timeout = timeout
         self.json_mode = json_mode
+        # Token accounting, so cost per memory write is measurable rather than guessed.
+        self.last_usage: dict[str, int] | None = None
 
     def complete(self, *, system: str, user: str) -> str:
         if not self.api_key:
@@ -80,6 +82,7 @@ class OpenAICompatibleChat:
             raise LLMError(f"request to {self.base_url} failed: {exc}") from exc
 
         try:
+            self.last_usage = body.get("usage")
             return body["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise LLMError(f"unexpected response shape: {str(body)[:400]}") from exc

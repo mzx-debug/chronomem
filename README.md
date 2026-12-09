@@ -108,7 +108,7 @@ LLM judge with retry and rule-based fallback, four-branch conflict resolution (i
 clamping), invariant enforcement in **both** an in-memory store and a Postgres store, temporal
 retrieval on both backends, forgetting policy.
 
-46 tests. The store contract suite is parametrised across backends, so identical assertions run
+49 tests. The store contract suite is parametrised across backends, so identical assertions run
 against both implementations:
 
 ```
@@ -147,6 +147,43 @@ The benchmark table is the point of the project, so it starts empty and gets fil
 | + temporal validity | — | — | — | — | — | — |
 | + conflict detection | — | — | — | — | — | — |
 | + context assembler | — | — | — | — | — | — |
+
+## Verified against a real model
+
+`scripts/live.py` runs the same pipeline against DeepSeek (`deepseek-chat`) over four turns. Real
+output after prompt tuning:
+
+```
+2023-01-01  "I live in Guangzhou but I'm moving to Beijing in June."
+    -> residence=Guangzhou            insert=1 supersede=0
+    -> residence=Beijing (June 1)     insert=1 supersede=1
+2023-06-02  "OK, all moved. Beijing is great."
+    -> residence=Beijing              insert=0 supersede=0     (restatement confirmed)
+2024-01-05  "I've relocated to Shanghai for work."
+    -> residence=Shanghai             insert=1 supersede=1
+
+timeline
+  2023-01-01 .. 2023-06-01  Guangzhou
+  2023-06-01 .. 2024-01-05  Beijing
+  2024-01-05 .. open        Shanghai
+
+as of 2023-08-01 -> Beijing        current (2024-03-01) -> Shanghai
+8 model calls, 0 judge fallbacks, 3511 tokens in / 489 out, 4 memories, 0 deletions
+```
+
+Two prompt defects that only live traffic revealed, both now fixed and pinned by tests:
+
+1. The extractor invented a `planned residence` attribute for "moving to Beijing in June". Because
+   the plan lived in its own slot, nothing ever superseded it, so a plan that expired in June 2023
+   was still reported as current in March 2024 — exactly the stale fact this project exists to
+   prevent. Fixed by instructing the extractor to keep the natural attribute and set `valid_from`
+   to the announced date; the store's existing ordering then schedules the transition.
+2. The first fix over-corrected: telling the model to emit *only* the upcoming value dropped the
+   current one, so "where did I live in March 2023" stopped being answerable. The instruction now
+   asks for both values with their own `valid_from`, and either ordering is safe because the
+   backfill branch clamps whichever arrives second.
+
+Regression test: `test_future_change_is_scheduled_on_the_same_attribute`.
 
 ## What it looks like
 

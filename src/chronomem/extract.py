@@ -52,6 +52,13 @@ Rules:
   preference, decision, goal, constraint, ...
 - valid_from: ISO-8601 timestamp ONLY when the text says when it started
   ("I moved in March 2023"). Otherwise null and the store stamps the turn time.
+- If the text announces a future change ("I'm moving to Beijing in June", "I start
+  at Acme next month"), still use the SAME attribute. Emit the current value with
+  its own valid_from AND the upcoming value with the date it takes effect. Never
+  invent sub-attributes like "planned residence" or "future employer": splitting
+  the attribute hides the change from the store and leaves the old value looking
+  current forever.
+- Emit items in chronological order when a turn describes a sequence.
 - confidence: 0..1. Be honest; low confidence is fine and useful.
 - At most %d items.
 
@@ -131,9 +138,14 @@ def _sanitise(items: list[dict[str, Any]]) -> list[_RawFact]:
 
 
 class LLMExtractor:
-    def __init__(self, model: ChatModel, *, max_retries: int = 1) -> None:
+    def __init__(self, model: ChatModel, *, max_retries: int = 1, strict: bool = False) -> None:
         self.model = model
         self.max_retries = max_retries
+        # strict=True re-raises transport failures instead of degrading. Debug
+        # mode: without it, a dead endpoint looks identical to "this turn said
+        # nothing worth remembering".
+        self.strict = strict
+        self.last_error: Exception | None = None
 
     def build_prompt(
         self,
@@ -173,7 +185,16 @@ class LLMExtractor:
                     parsed.to_candidate(source, observed_at)
                     for parsed in _sanitise(_payload(raw))
                 ]
-            except (ValueError, LLMError, ValidationError):
+            except LLMError as exc:
+                # Transport/auth/balance failures are not the model's judgement;
+                # surface them unless the caller asked for silent degradation.
+                self.last_error = exc
+                if self.strict:
+                    raise
+                return []
+            except (ValueError, ValidationError) as exc:
+                # Malformed output is worth one retry, then give up quietly.
+                self.last_error = exc
                 continue
 
         # Silent, deliberate degradation: one lost turn beats a poisoned store.

@@ -211,6 +211,21 @@ def test_unknown_relation_falls_back():
     assert "fell back" in verdict.reason
 
 
+def test_fallbacks_are_counted_for_observability():
+    """Silent degradation is fine; invisible degradation is not."""
+    store = InMemoryStore()
+    existing = seed(store, "Beijing", T)
+    judge = LLMJudge(ScriptedChat(error=LLMError("down")), max_retries=0)
+
+    assert judge.fallbacks == 0
+    judge.classify(fact("Shanghai", T + timedelta(days=10)), [existing])
+    assert judge.fallbacks == 1
+    assert judge.last_error is not None
+
+    judge.classify(fact("Oslo", T + timedelta(days=20)), [existing])
+    assert judge.fallbacks == 2
+
+
 def test_fallback_judge_is_configurable():
     store = InMemoryStore()
     existing = seed(store, "Beijing", T)

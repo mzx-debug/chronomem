@@ -17,3 +17,5 @@ dist/
 *.db
 data/
 out/
+trace.jsonl
+*.trace.jsonl

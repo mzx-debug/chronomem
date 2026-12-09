@@ -143,6 +143,10 @@ class LLMJudge:
         self.model = model
         self.fallback = fallback if fallback is not None else RuleBasedJudge()
         self.max_retries = max_retries
+        # Observable degradation: a caller (or the eval harness) needs to know
+        # how often the model was bypassed, not just that writes succeeded.
+        self.fallbacks = 0
+        self.last_error: Exception | None = None
 
     def build_prompt(self, candidate: CandidateFact, candidates: list[Memory]) -> str:
         existing = "\n".join(_describe(m) for m in candidates)
@@ -172,6 +176,8 @@ class LLMJudge:
                 last_error = exc
 
         reason = f"llm judge failed after {self.max_retries + 1} attempts ({last_error})"
+        self.last_error = last_error
+        self.fallbacks += 1
         verdict = self.fallback.classify(candidate, candidates)
         return verdict.model_copy(update={"reason": f"{reason}; fell back: {verdict.reason}"})
 

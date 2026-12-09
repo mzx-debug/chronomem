@@ -121,6 +121,18 @@ def test_transport_failure_yields_no_facts():
     assert run(ScriptedChat(error=LLMError("HTTP 500"))) == []
 
 
+def test_strict_mode_surfaces_transport_failure():
+    """A dead endpoint must not masquerade as 'this turn said nothing'."""
+    extractor = LLMExtractor(ScriptedChat(error=LLMError("HTTP 402")), strict=True)
+    with pytest.raises(LLMError):
+        extractor.extract(
+            session_id="s1",
+            turn_id="t1",
+            messages=[Message(role="user", content="I live in Beijing.")],
+            observed_at=T,
+        )
+
+
 def test_prompt_includes_transcript_and_timestamp():
     chat = ScriptedChat([GOOD])
     run(chat, text="I just moved to Beijing.")
@@ -128,6 +140,44 @@ def test_prompt_includes_transcript_and_timestamp():
     assert "I just moved to Beijing." in user
     assert T.isoformat() in user
     assert "valid_from" in system and "confidence" in system
+
+
+def test_future_change_is_scheduled_on_the_same_attribute():
+    """'Moving in June' must close the old value at June, not at the turn time.
+
+    This is the regression that live testing against DeepSeek surfaced: if the
+    extractor invents a 'planned residence' attribute, the old value never
+    closes and stays 'current' forever.
+    """
+    store = InMemoryStore()
+    writer = MemoryWriter(store, RuleBasedJudge())
+    turn_time = datetime(2023, 1, 1, tzinfo=timezone.utc)
+
+    chat = ScriptedChat(
+        ['{"facts":['
+         '{"subject":"user","predicate":"residence","value":"Guangzhou","confidence":0.95},'
+         '{"subject":"user","predicate":"residence","value":"Beijing",'
+         '"valid_from":"2023-06-01T00:00:00Z","confidence":0.9}]}']
+    )
+    facts = LLMExtractor(chat).extract(
+        session_id="s1",
+        turn_id="t1",
+        messages=[Message(role="user", content="I live in Guangzhou, moving to Beijing in June.")],
+        observed_at=turn_time,
+    )
+    assert [f.slot for f in facts] == ["user::residence", "user::residence"]
+    assert facts[0].valid_from == turn_time
+    assert facts[1].valid_from == datetime(2023, 6, 1, tzinfo=timezone.utc)
+
+    for fact in facts:
+        writer.write(fact)
+
+    stories = timeline(store.all(), "user::residence")
+    assert [m.value for m in stories] == ["Guangzhou", "Beijing"]
+    assert stories[0].valid_to == datetime(2023, 6, 1, tzinfo=timezone.utc), (
+        "the old value must close at the announced date, not at the turn time"
+    )
+    assert stories[1].valid_to is None
 
 
 def test_extraction_to_store_pipeline_builds_a_timeline():

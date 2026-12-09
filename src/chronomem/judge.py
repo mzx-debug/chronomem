@@ -156,6 +156,7 @@ class LLMJudge:
         # Observable degradation: a caller (or the eval harness) needs to know
         # how often the model was bypassed, not just that writes succeeded.
         self.fallbacks = 0
+        self.calls = 0
         self.last_error: Exception | None = None
 
     def build_prompt(self, candidate: CandidateFact, candidates: list[Memory]) -> str:
@@ -175,6 +176,7 @@ class LLMJudge:
 
         prompt = self.build_prompt(candidate, candidates)
         last_error: Exception | None = None
+        self.calls += 1
 
         for attempt in range(self.max_retries + 1):
             user = prompt if attempt == 0 else f"{prompt}\n\n{RETRY_HINT}"

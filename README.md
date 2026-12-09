@@ -108,7 +108,7 @@ LLM judge with retry and rule-based fallback, four-branch conflict resolution (i
 clamping), invariant enforcement in **both** an in-memory store and a Postgres store, temporal
 retrieval on both backends, forgetting policy.
 
-49 tests. The store contract suite is parametrised across backends, so identical assertions run
+62 tests. The store contract suite is parametrised across backends, so identical assertions run
 against both implementations:
 
 ```
@@ -132,14 +132,54 @@ Not yet built — this is the roadmap, not the claim:
 - [x] Postgres store on the same contract (`schema.sql`: GIST exclusion constraint, GIN tsvector)
 - [x] LLM judge with a slot-scoped prompt and structured-output verdicts
 - [x] LLM extractor with retry and non-fatal degradation
+- [x] Deterministic knowledge-update benchmark with ablation over baselines
+- [ ] `valid_to` on candidate facts, so "I left Beijing in December" can be expressed
 - [ ] Hybrid retrieval (vector + BM25 + slot/entity prior) on top of `current()` / `as_of()`
 - [ ] Context assembler: pack prompt + recent turns + retrieved memories under a token budget
 - [ ] MCP server so the layer can be attached to Cursor / Claude Code
 - [ ] Evaluation on LoCoMo and LongMemEval, with ablation over each of the four resolution branches
 
+## Evaluation
+
+`scripts/bench.py` runs a deterministic knowledge-update suite: 4 scenarios, 16 queries, no model
+call, so the numbers do not move between runs. Facts arrive in the order they were spoken, each
+carrying both when it became true and when it was stated.
+
+```
+| strategy          | accuracy | stale-fact rate | avg context | rows stored |
+| append-only       |   37.5%  |      67.4%      |     2.9     |     16      |
+| append-only+time  |  100.0%  |      67.4%      |     2.9     |     16      |
+| recency-3         |   37.5%  |      69.4%      |     2.2     |     12      |
+| chronomem         |  100.0%  |       0.0%      |     0.9     |     15      |
+```
+
+The interesting result is the one that damages the obvious pitch. `append-only+time` — keep every
+write, let the reader pick the newest value that predates the query — matches chronomem on accuracy.
+With single-valued attributes, totally ordered facts and stated timestamps, "latest timestamp ≤
+query" already answers history correctly. Temporal validity is not what buys accuracy here.
+
+What it buys is the other two columns:
+
+- **stale-fact rate 67% → 0%.** The append log hands the downstream model every superseded value;
+  chronomem hands it exactly one fact that is true at the query instant. A model that quotes a
+  contradicted memory is the failure mode this project targets.
+- **context 2.9 → 0.9 items.** Precision, not recall, and it is a 3x cut in prompt tokens.
+
+The naive baselines fail for the expected reason: `append-only` answers with the newest *write*, so
+it loses every time-travel query and reports an expired plan as current. `recency-3` loses history
+by construction.
+
+Where the gap would widen — and is currently untested because the model does not support it yet —
+is a *closing* statement ("I left Beijing in December"). Without `valid_to` on a candidate fact, an
+append log has no way to express an open-ended fact that ends, while the store's interval already
+can. That is the next lever.
+
+The suite validates its own fixtures: `test_fixtures_match_independent_ground_truth` recomputes
+every expected answer from the changes alone, so the benchmark cannot be wrong by construction.
+
 ## Evaluation plan
 
-The benchmark table is the point of the project, so it starts empty and gets filled:
+Still to run against public benchmarks:
 
 | Configuration | LoCoMo | LongMemEval | knowledge-update subset | stale-fact rate ↓ | tokens/query | p95 latency |
 |---|---|---|---|---|---|---|
@@ -232,6 +272,7 @@ src/chronomem/schema.sql        Postgres schema: GIST exclusion, GIN tsvector, c
 src/chronomem/schema_pgvector.sql  optional pgvector / HNSW upgrade
 scripts/demo.py                 offline pipeline walkthrough, no API key needed
 scripts/live.py                 same pipeline against a real model
+scripts/bench.py                knowledge-update benchmark, deterministic
 ```
 
 ## Run

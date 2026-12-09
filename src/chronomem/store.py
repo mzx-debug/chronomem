@@ -49,6 +49,10 @@ class InMemoryStore:
     def all(self) -> list[Memory]:
         return list(self._items.values())
 
+    def reset(self) -> None:
+        """Drop all rows. Test/dev helper, mirroring PgStore.reset()."""
+        self._items.clear()
+
     def find_candidates(self, slot: str, limit: int = 5) -> list[Memory]:
         same_slot = [m for m in self._items.values() if m.slot == slot]
         same_slot.sort(key=lambda m: m.valid_from, reverse=True)

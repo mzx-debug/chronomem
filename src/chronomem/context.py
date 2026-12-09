@@ -164,7 +164,8 @@ def assemble(
                 spent += cost
             lines.extend(list(reversed(kept)))
 
-    if not included and not turns and not header:
+    if not included and not turns:
+        # A header is decoration, not content: an empty result must still say so.
         lines.append("(no relevant memories)")
 
     text = "\n".join(lines)

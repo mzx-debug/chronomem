@@ -171,9 +171,10 @@ Implemented and tested: temporal model, slot normalisation with predicate foldin
 LLM judge with retry and rule-based fallback, four-branch conflict resolution (including backfill
 clamping), stated and inferred interval ends, invariant enforcement in **both** an in-memory store
 and a Postgres store, temporal retrieval on both backends, temporal reference resolution (rules plus
-validated model fallback), context assembly under a token budget, forgetting policy.
+validated model fallback), context assembly under a token budget, an MCP server over stdio with
+persistence, forgetting policy.
 
-120 tests. The store contract suite is parametrised across backends, so identical assertions run
+146 tests. The store contract suite is parametrised across backends, so identical assertions run
 against both implementations:
 
 ```
@@ -182,6 +183,7 @@ tests/test_writer.py[postgres] ........    the same, against real SQL constraint
 tests/test_valid_to.py ...............    stated ends, clamping, gaps, inverted-interval guards
 tests/test_temporal.py ...............    date parsing, relative phrases, anchor events, guards
 tests/test_context.py ................    budget discipline, no stale facts, newest turns kept
+tests/test_mcp_server.py .............    JSON-RPC, tool contracts, persistence, real pipe transport
 tests/test_pg_retrieval.py ............    views and functions only reachable through SQL
 tests/test_judge.py ...................    prompt shape, retry, hallucinated-id safety, fallback
 tests/test_extract.py .................    schema validation, date handling, failure policy
@@ -206,8 +208,69 @@ Not yet built — this is the roadmap, not the claim:
 - [ ] Hybrid retrieval (vector + BM25 + slot/entity prior) on top of `current()` / `as_of()`
 - [x] Context assembler: pack prompt + recent turns + retrieved memories under a token budget
 - [x] Temporal reference resolution: question -> instant, rules + validated model fallback
-- [ ] MCP server so the layer can be attached to Cursor / Claude Code
+- [x] MCP server so the layer can be attached to Cursor / Claude Code
 - [ ] Evaluation on LoCoMo and LongMemEval, with ablation over each of the four resolution branches
+
+## MCP server
+
+`chronomem.mcp_server` exposes the layer as four tools over the MCP stdio transport, so Cursor,
+Claude Code or any MCP client can call it directly.
+
+```
+memory_write      record an utterance (extracted by the model) or explicit facts
+memory_recall     facts true at the instant the question is about, within a token budget
+memory_timeline   full audit history for one attribute
+memory_stats      attributes, row counts, open vs closed intervals
+```
+
+Register it with a client:
+
+```json
+{
+  "mcpServers": {
+    "chronomem": {
+      "command": "G:/Projects/chronomem/.venv/Scripts/python.exe",
+      "args": ["-m", "chronomem.mcp_server"],
+      "env": {
+        "CHRONOMEM_API_KEY": "...",
+        "CHRONOMEM_MODEL": "deepseek-chat",
+        "CHRONOMEM_BASE_URL": "https://api.deepseek.com/v1",
+        "CHRONOMEM_STATE": "C:/Users/me/.chronomem/memory.json"
+      }
+    }
+  }
+}
+```
+
+No API key is required to start: without one the server still answers `memory_recall`,
+`memory_timeline` and `memory_stats`, and accepts explicit `facts` in `memory_write`. Only extracting
+raw text needs a model, and asking for it without one returns a message saying so rather than failing
+the session.
+
+State lives in Postgres when `CHRONOMEM_DSN` is set, otherwise in a JSON snapshot at
+`CHRONOMEM_STATE` (default `~/.chronomem/memory.json`), written atomically after every accepted
+write.
+
+The transport is newline-delimited JSON-RPC 2.0 implemented here without an SDK. That keeps the
+install to `pydantic` alone — the same reason `llm.py` speaks HTTP with the standard library
+instead of pulling in an OpenAI client. Two protocol details that are easy to get wrong and are
+pinned by tests: stdout carries protocol messages and nothing else, and a notification gets no
+reply.
+
+A real round trip over pipes, with DeepSeek extracting the facts:
+
+```
+-> initialize                      {"protocolVersion":"2024-11-05","serverInfo":{"name":"chronomem"}}
+-> memory_write "I live in Guangzhou but I'm moving to Beijing in June."
+   <- user::residence = 'Guangzhou' (insert=1, supersede=0)
+   <- user::residence = 'Beijing'   (insert=1, supersede=1)
+-> memory_write "I have relocated to Shanghai for work."
+   <- user::residence = 'Shanghai'  (insert=1, supersede=1)
+-> memory_timeline user::residence
+   <- Guangzhou [2023-01-01 .. 2023-06-01] (closed)
+   <- Beijing   [2023-06-01 .. 2024-01-05] (closed)
+   <- Shanghai  [2024-01-05 .. open]
+```
 
 ## Evaluation
 
@@ -378,6 +441,7 @@ src/chronomem/pg_store.py       Postgres impl on the same contract
 src/chronomem/retrieval.py      current / as_of / timeline
 src/chronomem/temporal.py       question -> instant: rules, model fallback, guards
 src/chronomem/context.py        prompt assembly: budget, precision, reference time
+src/chronomem/mcp_server.py     MCP stdio server: JSON-RPC, tools, JSON persistence
 src/chronomem/extract.py        turn -> CandidateFacts, validated and capped
 src/chronomem/judge.py          relation classification, LLM + rule-based + fallback
 src/chronomem/llm.py            dependency-free OpenAI-compatible chat adapter

@@ -55,17 +55,27 @@ class RuleBasedJudge:
         # attribute, so dissimilar values are a *contradiction*, not an
         # unrelated fact. Similarity only decides duplicate vs refinement.
         cand_tokens = _tokens(candidate.value)
-        best: Memory | None = None
-        best_score = -1.0
+        scored: list[tuple[float, Memory]] = []
         for memory in candidates:
             if memory.value.strip().lower() == candidate.value.strip().lower():
                 score = 1.0
             else:
                 score = _jaccard(cand_tokens, _tokens(memory.value))
-            if score > best_score:
-                best, best_score = memory, score
+            scored.append((score, memory))
 
-        assert best is not None
+        best_score = max(score for score, _ in scored)
+        pool = [memory for score, memory in scored if score == best_score]
+
+        # Ties are the common case: two different values in one slot share no
+        # tokens, so every candidate scores 0. Prefer the assertion that was
+        # actually in force at the candidate's instant — the latest predecessor.
+        # Falling back to "newest" instead would make an in-slot correction look
+        # like a backfill and collide with the interval it is meant to replace.
+        predecessors = [m for m in pool if m.valid_from <= candidate.valid_from]
+        if predecessors:
+            best = max(predecessors, key=lambda m: m.valid_from)
+        else:
+            best = min(pool, key=lambda m: m.valid_from)
         if best_score >= self.duplicate_at:
             return RelationVerdict(
                 relation=Relation.DUPLICATE,

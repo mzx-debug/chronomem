@@ -83,6 +83,13 @@ class InMemoryStore:
                 live.__dict__.update(memory.__dict__)
 
     def _insert(self, index: dict[UUID, Memory], memory: Memory) -> None:
+        if memory.valid_to is not None and memory.valid_to <= memory.valid_from:
+            # An inverted interval would make the GIST exclusion constraint
+            # meaningless: it could never overlap anything.
+            raise InvariantViolation(
+                f"inverted interval for slot {memory.slot!r}: "
+                f"{memory.valid_from.isoformat()}..{_fmt(memory.valid_to)}"
+            )
         for existing in index.values():
             if existing.slot != memory.slot:
                 continue
@@ -105,7 +112,8 @@ class InMemoryStore:
                 f"supersede instant {at.isoformat()} precedes "
                 f"valid_from {target.valid_from.isoformat()}"
             )
-        target.valid_to = at
+        # Never extend a window: a fact can only stop being true earlier, never later.
+        target.valid_to = at if target.valid_to is None else min(at, target.valid_to)
         target.status = MemoryStatus.SUPERSEDED
 
     def _confirm(

@@ -13,7 +13,14 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from .scenarios import Scenario
-from .strategies import AppendOnly, AppendOnlyTimestamped, RecencyWindow, TemporalStore
+from .strategies import (
+    AppendOnly,
+    AppendOnlyBounded,
+    AppendOnlyTimestamped,
+    RecencyWindow,
+    Strategy,
+    TemporalStore,
+)
 
 
 @dataclass
@@ -98,6 +105,7 @@ def evaluate(
 DEFAULT_STRATEGIES: list[tuple[str, Callable[[], Strategy]]] = [
     ("append-only", AppendOnly),
     ("append-only+time", AppendOnlyTimestamped),
+    ("append-only+end", AppendOnlyBounded),
     ("recency-3", lambda: RecencyWindow(3)),
     ("chronomem", TemporalStore),
 ]

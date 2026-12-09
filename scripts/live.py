@@ -35,6 +35,8 @@ TURNS = [
      "I've relocated to Shanghai for work."),
     (datetime(2024, 1, 20, tzinfo=timezone.utc),
      "Still using Neovim, and I still live in Shanghai."),
+    (datetime(2024, 2, 1, tzinfo=timezone.utc),
+     "I'm in Berlin on a work stint until June, then back to Shanghai."),
 ]
 
 

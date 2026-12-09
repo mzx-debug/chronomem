@@ -12,6 +12,7 @@ import pytest
 
 from chronomem.evaluation import (
     AppendOnly,
+    AppendOnlyBounded,
     AppendOnlyTimestamped,
     RecencyWindow,
     TemporalStore,
@@ -24,7 +25,7 @@ def truth_at(scenario, query) -> str | None:
     """Ground truth derived from the changes, independently of the stores."""
     relevant = [
         c for c in scenario.changes
-        if c.slot == query.slot and c.at <= query.at
+        if c.slot == query.slot and c.holds_at(query.at)
     ]
     if not relevant:
         return None
@@ -58,22 +59,33 @@ def test_naive_append_only_is_much_worse():
     assert report.accuracy < 0.5, "ignoring timestamps must lose time-travel queries"
 
 
-def test_timestamp_aware_baseline_matches_accuracy():
-    """The honest finding: a careful reader over an append log answers history
-    correctly. The temporal store has to justify itself elsewhere — on context
-    precision — and that is what the next test pins."""
-    strong = evaluate(AppendOnlyTimestamped, scenarios())
-    temporal = evaluate(TemporalStore, scenarios())
-    assert strong.accuracy == temporal.accuracy == 1.0
-
-
-def test_temporal_store_context_is_precise_and_small():
-    strong = evaluate(AppendOnlyTimestamped, scenarios())
+def test_end_dates_are_required_for_accuracy():
+    """The structural gap: a store with no column for "this stopped being true"
+    cannot answer an expired fact at all, and guesses wrongly instead of
+    abstaining."""
+    timed = evaluate(AppendOnlyTimestamped, scenarios())
     temporal = evaluate(TemporalStore, scenarios())
 
-    assert strong.stale_rate > 0.6, "an append log carries every superseded value"
+    assert timed.accuracy < 1.0
+    assert temporal.accuracy == 1.0
+
+    missed = [c for c in timed.cases if not c.correct]
+    assert all(c.expected is None for c in missed), (
+        "the only failures must be the moments where the truth is 'unknown'"
+    )
+
+
+def test_the_strongest_baseline_ties_on_accuracy_but_not_on_precision():
+    """Once a baseline stores end dates, accuracy converges. What it still gives
+    the downstream model is a context full of superseded values."""
+    bounded = evaluate(AppendOnlyBounded, scenarios())
+    temporal = evaluate(TemporalStore, scenarios())
+
+    assert bounded.accuracy == temporal.accuracy == 1.0
+
+    assert bounded.stale_rate > 0.6, "an append log carries every superseded value"
     assert temporal.stale_rate == 0.0
-    assert temporal.avg_context < strong.avg_context / 2
+    assert temporal.avg_context < bounded.avg_context / 2
 
 
 def test_recency_window_cannot_time_travel():

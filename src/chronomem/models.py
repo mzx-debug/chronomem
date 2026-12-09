@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 def utcnow() -> datetime:
@@ -53,15 +53,31 @@ class CandidateFact(BaseModel):
     value: str
     kind: MemoryKind = MemoryKind.FACT
     valid_from: datetime = Field(default_factory=utcnow)
+    valid_to: datetime | None = None
     confidence: float = Field(default=0.7, ge=0.0, le=1.0)
     entities: list[str] = Field(default_factory=list)
     source: SourceRef
+
+    @model_validator(mode="after")
+    def _check_interval(self) -> "CandidateFact":
+        # A candidate that ends before it starts is arithmetic nonsense; catching
+        # it here keeps the invariant out of the conflict planner's branches.
+        if self.valid_to is not None and self.valid_to <= self.valid_from:
+            raise ValueError(
+                f"valid_to ({self.valid_to.isoformat()}) must be later than "
+                f"valid_from ({self.valid_from.isoformat()})"
+            )
+        return self
 
     @property
     def slot(self) -> str:
         from .slots import slot_key
 
         return slot_key(self.subject, self.predicate)
+
+    @property
+    def is_bounded(self) -> bool:
+        return self.valid_to is not None
 
     @property
     def content(self) -> str:

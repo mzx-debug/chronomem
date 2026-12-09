@@ -25,6 +25,7 @@ class Change:
     value: str
     at: datetime
     stated_at: datetime | None = None
+    until: datetime | None = None
 
     @property
     def slot(self) -> str:
@@ -33,6 +34,9 @@ class Change:
     @property
     def ingestion_time(self) -> datetime:
         return self.stated_at or self.at
+
+    def holds_at(self, at: datetime) -> bool:
+        return self.at <= at and (self.until is None or at < self.until)
 
 
 @dataclass(frozen=True)
@@ -65,7 +69,44 @@ def scenarios() -> list[Scenario]:
         _late_correction(),
         _restatement(),
         _interleaved_attributes(),
+        _expired_facts(),
+        _bounded_then_replaced(),
     ]
+
+
+def _expired_facts() -> Scenario:
+    """A fact with a stated end and nothing replacing it.
+
+    "I'm in Beijing until December" is not vague; it is a fact whose truth stops
+    at a known instant. A store with no column for that can only answer Beijing
+    forever, which is wrong rather than merely imprecise.
+    """
+    return Scenario(
+        name="expired_fact",
+        changes=[
+            Change("user", "residence", "Beijing", _t(2023, 6, 1), until=_t(2023, 12, 1)),
+        ],
+        queries=[
+            Query("user", "residence", _t(2023, 8, 1), "Beijing", "still there"),
+            Query("user", "residence", _t(2024, 3, 1), None, "expired, nothing replaced it"),
+        ],
+    )
+
+
+def _bounded_then_replaced() -> Scenario:
+    """A bounded fact, a gap, then a new fact: two places are genuinely unknown."""
+    return Scenario(
+        name="bounded_then_replaced",
+        changes=[
+            Change("user", "employer", "Acme", _t(2023, 1, 1), until=_t(2023, 12, 1)),
+            Change("user", "employer", "Globex", _t(2024, 1, 1)),
+        ],
+        queries=[
+            Query("user", "employer", _t(2023, 6, 1), "Acme", "during the contract"),
+            Query("user", "employer", _t(2023, 12, 15), None, "between jobs"),
+            Query("user", "employer", _t(2024, 3, 1), "Globex", "current"),
+        ],
+    )
 
 
 def _ordered_updates() -> Scenario:

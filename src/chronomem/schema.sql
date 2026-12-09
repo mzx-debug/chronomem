@@ -69,7 +69,7 @@ CREATE INDEX memory_open_idx             ON memory (slot) WHERE valid_to IS NULL
 CREATE OR REPLACE VIEW current_memory AS
 SELECT *
 FROM memory
-WHERE status = 'active'
+WHERE status <> 'archived'
   AND valid_from <= now()
   AND (valid_to IS NULL OR valid_to > now());
 

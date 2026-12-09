@@ -97,6 +97,29 @@ class AppendOnlyTimestamped(AppendOnly):
         return max(eligible, key=lambda row: row.valid_from).value
 
 
+class AppendOnlyBounded(_RowStore):
+    """Keeps a stated end date, but still never invalidates anything.
+
+    The strong baseline for the ``valid_to`` work: if this one matches the
+    temporal store, the store's advantage is not the column but the fact that
+    ends get *inferred* from supersession rather than only accepted when stated.
+    """
+
+    name = "append-only+end"
+
+    def ingest(self, change: Change) -> None:
+        self.rows.append(ContextItem(change.slot, change.value, change.at, change.until))
+
+    def context(self, query: Query) -> list[ContextItem]:
+        return self._for_slot(query)
+
+    def answer(self, query: Query) -> str | None:
+        hits = [row for row in self._for_slot(query) if row.covers(query.at)]
+        if not hits:
+            return None
+        return max(hits, key=lambda row: row.valid_from).value
+
+
 class RecencyWindow(_RowStore):
     """Keeps the last k writes overall. Cheap context, no history."""
 
@@ -135,6 +158,7 @@ class TemporalStore:
                 predicate=change.predicate,
                 value=change.value,
                 valid_from=change.at,
+                valid_to=change.until,
                 confidence=0.9,
                 source=SourceRef(session_id="eval", turn_id=f"t{self.writes}"),
             )

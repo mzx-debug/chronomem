@@ -14,13 +14,15 @@ from .models import Memory, MemoryStatus, utcnow
 
 
 def current(memories: list[Memory], *, at: datetime | None = None) -> list[Memory]:
-    """Open, active assertions valid at ``at`` (default: now)."""
+    """Assertions valid at ``at`` (default: now).
+
+    Membership depends on the *interval*, not on the record's status. A row
+    scheduled to be closed by a later assertion still answers questions about
+    the time it was in force; filtering on ``ACTIVE`` would make "where was I in
+    March" return nothing merely because April had already been recorded.
+    """
     at = at or utcnow()
-    return [
-        m
-        for m in memories
-        if m.status is MemoryStatus.ACTIVE and m.covers(at)
-    ]
+    return [m for m in memories if m.status is not MemoryStatus.ARCHIVED and m.covers(at)]
 
 
 def as_of(memories: list[Memory], at: datetime) -> list[Memory]:

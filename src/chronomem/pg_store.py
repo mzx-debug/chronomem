@@ -115,7 +115,7 @@ class PgStore:
                             conn.execute(_INSERT_SQL, _insert_params(action.memory))
                         elif isinstance(action, SupersedeMemory):
                             cur = conn.execute(
-                                "UPDATE memory SET valid_to = %s, status = 'superseded' "
+                                "UPDATE memory SET valid_to = LEAST(%s, valid_to), status = 'superseded' "
                                 "WHERE id = %s AND status = 'active'",
                                 (action.at, action.target_id),
                             )

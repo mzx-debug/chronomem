@@ -57,13 +57,16 @@ never produce an inverted interval, a double-superseded row, or two open windows
 Resolution rules:
 
 - **duplicate** — same slot, near-identical value → bump confidence, refresh `last_confirmed_at`,
-  no new row.
+  no new row. If the restatement also supplies an end date, the incumbent is closed there instead:
+  "I live in Beijing until December" is new information.
 - **newer contradiction/refinement** — close the incumbent at the candidate's `valid_from`, insert
   the new assertion with `supersedes` pointing at it.
 - **backfill** (candidate predates the incumbent) — insert as a predecessor, clamped to the earliest
   later-starting assertion in the slot so it cannot straddle several historical windows.
-- **occupied instant** — a backfill whose instant is already claimed raises, rather than silently
-  rewriting history.
+- **stated end** — `valid_to` is honoured, but truncated at the next assertion: a claim cannot run
+  past the fact that replaced it.
+- **occupied instant** — a claim whose start falls inside an existing interval raises, rather than
+  silently rewriting history.
 
 ## Invariants
 
@@ -105,18 +108,20 @@ with only a base URL change.
 
 Implemented and tested: temporal model, slot normalisation with predicate folding, LLM extractor,
 LLM judge with retry and rule-based fallback, four-branch conflict resolution (including backfill
-clamping), invariant enforcement in **both** an in-memory store and a Postgres store, temporal
-retrieval on both backends, forgetting policy.
+clamping), stated and inferred interval ends, invariant enforcement in **both** an in-memory store
+and a Postgres store, temporal retrieval on both backends, forgetting policy.
 
-62 tests. The store contract suite is parametrised across backends, so identical assertions run
+82 tests. The store contract suite is parametrised across backends, so identical assertions run
 against both implementations:
 
 ```
 tests/test_writer.py[memory] ........      conflict resolution, invariants, backfill clamping
 tests/test_writer.py[postgres] ........    the same, against real SQL constraints
+tests/test_valid_to.py ...............    stated ends, clamping, gaps, inverted-interval guards
 tests/test_pg_retrieval.py ............    views and functions only reachable through SQL
 tests/test_judge.py ...................    prompt shape, retry, hallucinated-id safety, fallback
 tests/test_extract.py .................    schema validation, date handling, failure policy
+tests/test_evaluation.py ..............    the benchmark validates its own fixtures
 ```
 
 Both implementations raise the *same* exception types for the same violations. Postgres driver
@@ -133,7 +138,7 @@ Not yet built — this is the roadmap, not the claim:
 - [x] LLM judge with a slot-scoped prompt and structured-output verdicts
 - [x] LLM extractor with retry and non-fatal degradation
 - [x] Deterministic knowledge-update benchmark with ablation over baselines
-- [ ] `valid_to` on candidate facts, so "I left Beijing in December" can be expressed
+- [x] `valid_to` on candidate facts, so "I left Beijing in December" can be expressed
 - [ ] Hybrid retrieval (vector + BM25 + slot/entity prior) on top of `current()` / `as_of()`
 - [ ] Context assembler: pack prompt + recent turns + retrieved memories under a token budget
 - [ ] MCP server so the layer can be attached to Cursor / Claude Code
@@ -141,50 +146,63 @@ Not yet built — this is the roadmap, not the claim:
 
 ## Evaluation
 
-`scripts/bench.py` runs a deterministic knowledge-update suite: 4 scenarios, 16 queries, no model
+`scripts/bench.py` runs a deterministic knowledge-update suite: 6 scenarios, 21 queries, no model
 call, so the numbers do not move between runs. Facts arrive in the order they were spoken, each
-carrying both when it became true and when it was stated.
+carrying when it became true, when it was said, and — where the speaker gave one — when it stopped.
 
 ```
 | strategy          | accuracy | stale-fact rate | avg context | rows stored |
-| append-only       |   37.5%  |      67.4%      |     2.9     |     16      |
-| append-only+time  |  100.0%  |      67.4%      |     2.9     |     16      |
-| recency-3         |   37.5%  |      69.4%      |     2.2     |     12      |
-| chronomem         |  100.0%  |       0.0%      |     0.9     |     15      |
+| append-only       |   38.1%  |      66.7%      |     2.6     |     19      |
+| append-only+time  |   90.5%  |      66.7%      |     2.6     |     19      |
+| append-only+end   |  100.0%  |      66.7%      |     2.6     |     19      |
+| recency-3         |   38.1%  |      68.2%      |     2.1     |     15      |
+| chronomem         |  100.0%  |       0.0%      |     0.8     |     18      |
 ```
 
-The interesting result is the one that damages the obvious pitch. `append-only+time` — keep every
-write, let the reader pick the newest value that predates the query — matches chronomem on accuracy.
-With single-valued attributes, totally ordered facts and stated timestamps, "latest timestamp ≤
-query" already answers history correctly. Temporal validity is not what buys accuracy here.
+The three baselines are a ladder, and where each one breaks is the useful part.
 
-What it buys is the other two columns:
+`append-only` (38.1%) answers with the newest *write*, so it loses every time-travel query and
+reports an expired plan as current. That is the shape of most "store the memory, retrieve by
+similarity" products.
 
-- **stale-fact rate 67% → 0%.** The append log hands the downstream model every superseded value;
-  chronomem hands it exactly one fact that is true at the query instant. A model that quotes a
-  contradicted memory is the failure mode this project targets.
-- **context 2.9 → 0.9 items.** Precision, not recall, and it is a 3x cut in prompt tokens.
+`append-only+time` (90.5%) keeps the timestamps the user actually stated and reads the latest one
+that predates the query. This is the fair strong baseline, and it recovers almost everything — but
+it cannot answer a fact that *ended*, so it fails the expired-fact scenario and reports a stale
+value where the truthful answer is "I don't know".
 
-The naive baselines fail for the expected reason: `append-only` answers with the newest *write*, so
-it loses every time-travel query and reports an expired plan as current. `recency-3` loses history
-by construction.
+`append-only+end` (100%) adds a column for end dates. Accuracy converges: once you can represent
+``[valid_from, valid_to)``, "latest interval covering the query" is the right rule, and the store's
+interval arithmetic is not doing anything extra.
 
-Where the gap would widen — and is currently untested because the model does not support it yet —
-is a *closing* statement ("I left Beijing in December"). Without `valid_to` on a candidate fact, an
-append log has no way to express an open-ended fact that ends, while the store's interval already
-can. That is the next lever.
+So the honest claim is narrower than the obvious pitch, and more defensible:
+
+- **Accuracy is won by the data model, not by the engine.** Any store that records ends can answer
+  history. The gap between 90.5% and 100% is one column.
+- **What the store adds is precision.** 66.7% → 0% of the context handed to the downstream model is
+  false at the query instant, and 2.6 → 0.8 items. A memory layer whose context contains
+  contradictions relies on the reader to notice them.
+- **What no baseline adds is enforcement.** chronomem refuses plans that would overlap, invert an
+  interval, or rewrite a closed row. `append-only+end` will happily store two contradictory open
+  facts about the same instant if the caller asks. The write path still needs the LLM judge for
+  meaning, but the intervals are arithmetic, and arithmetic does not negotiate.
 
 The suite validates its own fixtures: `test_fixtures_match_independent_ground_truth` recomputes
 every expected answer from the changes alone, so the benchmark cannot be wrong by construction.
 
 ## Evaluation plan
 
-Still to run against public benchmarks:
+Public benchmarks, still to run. `LoCoMo` (Maharana et al., 2024) is 50+ very long conversations,
+~300 turns and 9K tokens each across up to 35 sessions, with a temporal-reasoning QA category and
+an adversarial category for unanswerable questions. `LongMemEval` (Wu et al., ICLR 2025) is 500
+curated questions over five abilities the design map onto directly: information extraction,
+multi-session reasoning, **temporal reasoning**, **knowledge updates**, and **abstention**.
 
 | Configuration | LoCoMo | LongMemEval | knowledge-update subset | stale-fact rate ↓ | tokens/query | p95 latency |
 |---|---|---|---|---|---|---|
 | ADD-only baseline | — | — | — | — | — | — |
 | + temporal validity | — | — | — | — | — | — |
+| + conflict detection | — | — | — | — | — | — |
+| + context assembler | — | — | — | — | — | — |
 | + conflict detection | — | — | — | — | — | — |
 | + context assembler | — | — | — | — | — | — |
 
@@ -201,15 +219,25 @@ output after prompt tuning:
     -> residence=Beijing              insert=0 supersede=0     (restatement confirmed)
 2024-01-05  "I've relocated to Shanghai for work."
     -> residence=Shanghai             insert=1 supersede=1
+2024-02-01  "I'm in Berlin on a work stint until June, then back to Shanghai."
+    -> residence=Berlin (until 06-01) insert=1 supersede=1
+    -> residence=Shanghai (from 06-01) insert=1 supersede=1
 
 timeline
   2023-01-01 .. 2023-06-01  Guangzhou
   2023-06-01 .. 2024-01-05  Beijing
-  2024-01-05 .. open        Shanghai
+  2024-01-05 .. 2024-02-01  Shanghai
+  2024-02-01 .. 2024-06-01  Berlin
+  2024-06-01 .. open        Shanghai
 
-as of 2023-08-01 -> Beijing        current (2024-03-01) -> Shanghai
-8 model calls, 0 judge fallbacks, 3511 tokens in / 489 out, 4 memories, 0 deletions
+as of 2023-08-01 -> Beijing        current (2024-03-01) -> Berlin
+11 model calls, 0 judge fallbacks, 5867 tokens in / 768 out, 6 memories, 0 deletions
 ```
+
+One sentence produced two bounded facts here — the stint and the return — and the model inferred
+both dates from "until June, then back to Shanghai". Nothing in the pipeline special-cases that
+phrasing; the extractor emitted `valid_to` and `valid_from`, the judge saw two contradicting
+assertions on one slot, and the store did the arithmetic.
 
 Two prompt defects that only live traffic revealed, both now fixed and pinned by tests:
 

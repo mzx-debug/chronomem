@@ -2,7 +2,13 @@
 
 from .runner import DEFAULT_STRATEGIES, CaseResult, Report, evaluate
 from .scenarios import Change, Query, Scenario, scenarios
-from .strategies import AppendOnly, AppendOnlyTimestamped, RecencyWindow, TemporalStore
+from .strategies import (
+    AppendOnly,
+    AppendOnlyBounded,
+    AppendOnlyTimestamped,
+    RecencyWindow,
+    TemporalStore,
+)
 
 __all__ = [
     "Change",
@@ -10,6 +16,7 @@ __all__ = [
     "Scenario",
     "scenarios",
     "AppendOnly",
+    "AppendOnlyBounded",
     "AppendOnlyTimestamped",
     "RecencyWindow",
     "TemporalStore",

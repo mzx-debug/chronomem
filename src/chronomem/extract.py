@@ -52,6 +52,11 @@ Rules:
   preference, decision, goal, constraint, ...
 - valid_from: ISO-8601 timestamp ONLY when the text says when it started
   ("I moved in March 2023"). Otherwise null and the store stamps the turn time.
+- valid_to: ISO-8601 timestamp ONLY when the text says when it stopped or stops
+  being true ("until December", "I left Acme in December", "for three months"
+  with a known start). Otherwise null. Never guess an end from a vague phrase.
+- If the text gives only an end and no start ("I left Acme in December"), skip
+  that fact: emitting it would require inventing a start it never stated.
 - If the text announces a future change ("I'm moving to Beijing in June", "I start
   at Acme next month"), still use the SAME attribute. Emit the current value with
   its own valid_from AND the upcoming value with the date it takes effect. Never
@@ -65,7 +70,8 @@ Rules:
 Reply with JSON only, no prose, no code fences:
 {"facts":[{"subject":"user","predicate":"residence","value":"Beijing",
  "kind":"fact|preference|decision|event","confidence":0.8,
- "valid_from":"2023-03-01T00:00:00Z"|null,"quote":"..."}]}
+ "valid_from":"2023-03-01T00:00:00Z"|null,"valid_to":"2023-12-01T00:00:00Z"|null,
+ "quote":"..."}]}
 
 If nothing is worth remembering, reply {"facts":[]}.""" % MAX_FACTS
 
@@ -81,15 +87,20 @@ class _RawFact(BaseModel):
     kind: MemoryKind = MemoryKind.FACT
     confidence: float = 0.7
     valid_from: datetime | None = None
+    valid_to: datetime | None = None
     quote: str | None = None
 
     def to_candidate(self, source: SourceRef, observed_at: datetime) -> CandidateFact:
+        start = self.valid_from or observed_at
         return CandidateFact(
             subject=self.subject,
             predicate=self.predicate,
             value=self.value,
             kind=self.kind,
-            valid_from=self.valid_from or observed_at,
+            # A stated end that precedes the resolved start is nonsense; drop it
+            # rather than let the interval validator reject the whole item.
+            valid_to=self.valid_to if self.valid_to and self.valid_to > start else None,
+            valid_from=start,
             confidence=self.confidence,
             source=source.model_copy(update={"quote": self.quote}),
         )
